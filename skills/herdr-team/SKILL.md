@@ -194,14 +194,24 @@ Record every newly created pane ID in `created_panes` (always use `--no-focus`).
    ```
 
 3. **Parallel execution**: For full-stack tasks, launch both `herdr agent prompt ... --wait` calls **in parallel** so backend and frontend implement simultaneously, then wait for both to settle.
-4. **If any executor returns `blocked`**:
+4. **API contract discipline (no unilateral drift)**:
+   - Instruct both executors explicitly **never to unilaterally alter the frozen
+     API/type contract** in `/tmp/herdr-task-<slug>-<run_id>.md` (endpoints,
+     field names, types, nullability, status/error codes).
+   - If either track discovers a contract gap or impossibility during
+     implementation, it must report the exact issue back to Commander instead of
+     silently diverging. Commander arbitrates (consulting the user if public API
+     or business semantics change), updates `/tmp/herdr-task-<slug>-<run_id>.md`,
+     and dispatches the aligned adjustment to the affected track(s) before
+     Phase 3.
+5. **If any executor returns `blocked`**:
    - Inspect the pane with
      `herdr agent read <agent-name> --source recent-unwrapped --lines 80`.
    - Do **not** approve security/sandbox prompts on the user's behalf. Briefly
      tell the user which executor is blocked and what it is asking to approve so
      they can jump over with `Cmd+b` then `o`, then resume waiting after they
      approve.
-5. Once active executor(s) settle (`idle`/`done`), inspect each summary via
+6. Once active executor(s) settle (`idle`/`done`), inspect each summary via
    `herdr agent read <agent-name> --source recent-unwrapped --lines 120`.
 
 ## Phase 3: Dual-Blind Cross-Review & Auto-Fix Loop (Max 3 Rounds, High Tier)
