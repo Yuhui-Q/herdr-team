@@ -2,7 +2,7 @@
 
 Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + Codex CLI** running inside **[Herdr](https://herdr.dev)**.
 
-> **Gemini Commander** plans, aligns, acquires an atomic checkout lock, runs the deterministic integration gate, and reconciles dual cross-review → **Backend** runs on **Codex `gpt-6.3-astra`** and **Frontend** runs on **Antigravity Gemini 4 Neon** (Medium for routine runs, High for risky tasks or design/repeat fixes) → stateless helper CLI **`scripts/herdr_team.py`** enforces isolated `GIT_INDEX_FILE` baseline/diff snapshots, dual-track scope audits, and tree-hash-bound verification → **Cross-Model Dual Review** (Astra primary for FE, fresh Neon primary for BE) with **`PASS / FAIL / INCOMPLETE`** verdicts and a unified **3-round** fix budget → verdict-aware cleanup before user sign-off.
+> **Gemini Commander** plans, aligns, acquires an atomic checkout lock, runs the deterministic integration gate, and reconciles dual cross-review → **Backend** runs on **Codex `gpt-6.3-astra`** and **Frontend** runs on **Antigravity Gemini 4 Neon** (Medium for routine runs, High for risky tasks or design/repeat fixes) → stateless helper CLI **`scripts/herdr_team.py`** enforces isolated `GIT_INDEX_FILE` baseline/diff snapshots, dual-track scope audits, and tree-hash-bound verification → **Cross-Model Dual Review** in two side-by-side bottom-right panes (Astra primary for FE, Neon High plan+sandbox primary for BE) with **`PASS / FAIL / INCOMPLETE`** verdicts and a unified **3-round** fix budget → verdict-aware cleanup before user sign-off.
 
 ## Architecture
 
@@ -18,21 +18,16 @@ Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + 
 │  • herdr_team.py (lock/diff/    │   High (risky/fixes) │   High (risky/fixes)   │
 │    scope/verify/cleanup)        │ • workspace-write +  │ • --mode auto          │
 │  • Never edits app code directly│   auto_review + STS  │                        │
-│                                 ├──────────────────────┴────────────────────────┤
-│  Per-run checkout storage:      │ Bottom-Right: Temporary Reviewer Pane         │
-│  $(git rev-parse --git-path     │ astra-<id> · gpt-6.3-astra (High)             │
-│    herdr)/<run_id>/             │ • read-only + never (FE primary / call-chain) │
-└────────────────┬────────────────┴───────────────────────────────────────────────┘
-                 │ Background read-only subagent (fresh per round, no extra pane)
-                 ▼
-      ┌────────────────────────────────────────┐
-      │  neon-review (Antigravity research)    │
-      │  Gemini 4 Neon (High), strictly R/O    │
-      │  (BE primary / intent / adversarial)   │
-      └────────────────────────────────────────┘
+│                                 ├──────────────────────┼────────────────────────┤
+│  Per-run checkout storage:      │ Bottom-Right Left:   │ Bottom-Right Right:    │
+│  $(git rev-parse --git-path     │ astra-<id>           │ neon-<id>              │
+│    herdr)/<run_id>/             │ gpt-6.3-astra (High) │ agy Neon (High)        │
+│                                 │ • read-only + never  │ • --mode plan --sandbox│
+│                                 │ • FE primary         │ • BE primary           │
+└─────────────────────────────────┴──────────────────────┴────────────────────────┘
 ```
 
-*(For Backend-only or Frontend-only tasks, only one executor pane is created in the top-right above `astra-<id>`.)*
+*(For Backend-only or Frontend-only tasks, one executor pane sits in the top-right above the side-by-side `astra-<id>` / `neon-<id>` reviewer panes; in Lite mode, only the single cross-vendor reviewer pane opens in the bottom-right unless auto-escalated.)*
 
 ## Roles & Permissions
 
@@ -41,8 +36,8 @@ Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + 
 | **Commander** | Gemini 4 Neon (High) | Current `agy` session | Never edits app code, installs deps, or approves prompts for user; runs locked `verify_cmds` via `herdr_team.py verify` | Alignment, risk tiering, contracts, deterministic integration gate, rulings, final report |
 | **Backend Executor** | `gpt-6.3-astra` (Med / High) | `codex -p sol-exec-med` / `-p sol-exec` | `workspace-write` + `on-request` + `auto_review` + STS | Backend implementation & unit tests |
 | **Frontend Executor** | Gemini 4 Neon (Med / High) | `agy --model gemini-4-neon-medium` / `-high --mode auto` | `auto` mode (OS sandbox) + post-run deterministic `scope` audit | Frontend UI, styling, state & tests |
-| **Reviewer A** | `gpt-6.3-astra` (High) | `codex -p astra-review` | `read-only` + `never` | **Primary for Frontend**; continuity, call-chain, data & regression review |
-| **Reviewer B** | Gemini 4 Neon (High) | `research` subagent (fresh each round) | Read-only, no shell, no network | **Primary for Backend**; raw user intent + User Decisions, cross-end semantics & adversarial cases |
+| **Reviewer A** | `gpt-6.3-astra` (High) | `codex -p astra-review` | `read-only` + `never` (bottom-right left pane) | **Primary for Frontend**; continuity, call-chain, data & regression review |
+| **Reviewer B** | Gemini 4 Neon (High) | `agy --model gemini-4-neon-high --mode plan --sandbox` | Read-only plan mode + sandbox (bottom-right right pane) | **Primary for Backend**; raw user intent + User Decisions, cross-end semantics & adversarial cases |
 
 ## Hard Engineering Guarantees (`scripts/herdr_team.py`)
 
@@ -52,7 +47,7 @@ Zero-dependency Python 3 stateless helper CLI bundled with the skill (`skills/he
 - **`snap`**: Computes the current working-tree SHA without mutating the real Git index, used before final `PASS` to ensure delivered code matches the verified and reviewed state.
 - **`scope`**: Deterministically checks task-changed files (`baseline_tree -> current_tree`) against per-track `--allow` / `--deny` globs (immediate P0 on boundary or lockfile violations).
 - **`verify`**: Executes Commander's locked `verify_cmds` with timeout, raw log capture (`verify-r<n>.log`), true exit code preservation, and pre/post `tree_sha` drift detection (catches codegen/formatter side-effects automatically).
-- **`diff`**: Outputs a clean unified `diff.patch` (`baseline_tree -> current_tree`, excluding pre-existing user dirty edits while capturing all newly created files) plus a separate `context.md` companion (round delta, static caller/test hints for shell-less Reviewer B, skipped files, verify log paths).
+- **`diff`**: Outputs a clean unified `diff.patch` (`baseline_tree -> current_tree`, excluding pre-existing user dirty edits while capturing all newly created files) plus a separate `context.md` companion (round delta, static caller/test hints, skipped files, verify log paths).
 - **`cleanup` / `unlock`**: Releases the checkout lock and performs verdict-aware cleanup (removes run directory on `PASS`, preserves full evidence on `FAIL` / `INCOMPLETE`).
 
 ## Workflow Highlights

@@ -608,7 +608,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
             ctx_lines.append(f"- `{vp}`")
 
     if caller_hints:
-        ctx_lines.extend(["", "## Static Caller / Reference Hints (for Shell-less Review)"])
+        ctx_lines.extend(["", "## Static Caller / Reference Hints"])
         for hint in caller_hints:
             ctx_lines.append(f"- `{hint}`")
 

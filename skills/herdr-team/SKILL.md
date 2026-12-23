@@ -27,8 +27,8 @@ HELPER="python3 ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py"
 | **Commander** | Gemini 4 Neon High (current `agy` session) | Planning, alignment, contracts, `herdr_team.py verify` integration gate, rulings, final report. **Never edits business/app code, installs deps, or approves prompts for user.** |
 | **Backend (`be-med-<id>` / `be-<id>`)** | Codex `gpt-6.3-astra`: `-p sol-exec-med` (Med) / `-p sol-exec` (High) | `workspace-write` + `on-request` + `auto_review` + STS (`$stop-that-shit change -- ...`). Backend code & tests. |
 | **Frontend (`fe-med-<id>` / `fe-<id>`)** | `agy`: `--model gemini-4-neon-medium` / `-high --mode auto` | OS sandbox (`auto`). UI/pages/state/frontend tests. Must **not** invoke `/herdr-team`, spawn panes, mutate git state, or run repo-wide formatters. |
-| **Reviewer A (`astra-<id>`)** | Codex `-p astra-review` (`gpt-6.3-astra` High) | `read-only` + `never`. **Primary reviewer for Frontend**; continuity, correctness, call-chain & regression focus. |
-| **Reviewer B (`neon-review`)** | Fresh `research` subagent (`Model: "inherit"`, Gemini 4 Neon High) | Read-only, shell-less, fresh per round. **Primary reviewer for Backend**; user-intent, cross-end contract & adversarial focus. |
+| **Reviewer A (`astra-<id>`)** | Codex `-p astra-review` (`gpt-6.3-astra` High) | `read-only` + `never` in bottom-right left pane. **Primary reviewer for Frontend**; continuity, correctness, call-chain & regression focus. |
+| **Reviewer B (`neon-<id>`)** | `agy`: `--model gemini-4-neon-high --mode plan --sandbox` | Read-only plan mode + sandbox in bottom-right right pane (beside `astra-<id>`). **Primary reviewer for Backend**; user-intent, cross-end contract & adversarial focus. Must **not** edit files, mutate git state, invoke `/herdr-team`, or spawn panes. |
 
 ## Pre-Flight & Isolation
 
@@ -74,8 +74,8 @@ HELPER="python3 ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py"
 ### Pane Placement (Keep It Minimal)
 
 Always pass `--no-focus` and record every newly created pane ID in `created_panes`:
-- **Executors** live in the **top-right** (split right from current pane; for full-stack, split down from the first right pane to reserve `<astra-pane-id>` in bottom-right, then split top-right horizontally for `<fe-pane-id>`).
-- **Reviewer A (`astra-<run_id>`)** lives in the **bottom-right** (reuse reserved `<astra-pane-id>`, or split down from the single executor pane on Phase 3 round 0).
+- **Executors** live in the **top-right** (split right from current pane; for full-stack, split down from the first right pane to reserve `<review-bottom-pane>` in bottom-right, then split top-right horizontally for `<fe-pane-id>`).
+- **Reviewers** live side-by-side in the **bottom-right** (on Phase 3 round 0, reuse reserved bottom-right pane or split down from the single executor pane for `<astra-pane-id>`, then split `<astra-pane-id>` horizontally `--direction right --no-focus` for `<neon-pane-id>`; in Lite mode, open only the single required cross-vendor reviewer pane unless auto-escalated).
 
 ### Dispatching Executors
 
@@ -128,9 +128,9 @@ Before Phase 3 review (and after any fix round touching cross-track code, contra
    $HELPER diff --run-id <run_id> [--since-tree <prev_round_tree>]
    ```
    - Produces pure `<run_dir>/diff.patch` (`baseline_tree -> current_tree`, automatically including untracked files and excluding pre-existing user dirty edits) plus `<run_dir>/context.md` (round delta, static caller/test hints, skipped files, verify log paths).
-2. **Run both independent reviewers in parallel**:
-   - **Reviewer A (`astra-<run_id>`, FE Primary)**: start `codex -p astra-review` in `<astra-pane-id>` on round 0; prompt with literal `'$stop-that-shit review -- ...'` on line 1, passing `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`. Inspect direct callers, contracts, types, and tests.
-   - **Reviewer B (`neon-review`, BE Primary)**: invoke a fresh `research` subagent (`Model: "inherit"`) each round with `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`.
+2. **Run both independent reviewers in parallel** (both in bottom-right panes, side-by-side; launch both `herdr agent prompt ... --wait --timeout 300000` calls in parallel and read results via `herdr agent read <name> --source recent-unwrapped --lines 120`, falling back to `--source visible` on `agent_not_idle`):
+   - **Reviewer A (`astra-<run_id>`, FE Primary — bottom-right left)**: on round 0, start `herdr agent start astra-<run_id> --kind codex --pane <astra-pane-id> -- -p astra-review`; prompt with literal `'$stop-that-shit review -- ...'` on line 1, passing `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`. Inspect direct callers, contracts, types, and tests.
+   - **Reviewer B (`neon-<run_id>`, BE Primary — bottom-right right)**: on round 0, split `<astra-pane-id>` horizontally (`--direction right --no-focus`), record `<neon-pane-id>` in `created_panes`, and start `herdr agent start neon-<run_id> --kind agy --pane <neon-pane-id> -- --model gemini-4-neon-high --mode plan --sandbox`; prompt with `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`, explicitly forbidding any file edits, git mutations, `/herdr-team` calls, or pane spawning.
    - Both reviewers judge against **Raw Original User Request + User Decisions**, and must **never** demand auto-fixes for unattributable pre-existing dirty user code.
 3. **Evidence bar**: every **P0 / P1** blocking item must provide (1) file & line/symbol, (2) reachable trigger, (3) concrete erroneous behavior, (4) violated guarantee/decision/contract, and (5) verifiable evidence. Pure style/speculative wishes belong in **P2**.
 4. **Reconcile & Fix Loop**:
@@ -138,7 +138,7 @@ Before Phase 3 review (and after any fix round touching cross-track code, contra
      1. Any single reviewer's reproducible P0/P1 blocks.
      2. Failed verify, `tree_drifted`, or missing evidence keeps verdict `FAIL` or `INCOMPLETE`.
      3. **Spec-vs-Intent Disputes**: if logged `User Decisions` explicitly settles it, Commander resolves directly; if unlogged / genuinely ambiguous against user intent, **Commander must NOT self-adjudicate — escalate to the user**.
-     4. **`INCOMPLETE` Evidence Recovery**: if a reviewer (typically shell-less `neon-review`) returns `INCOMPLETE` due to missing files/context rather than an external blocker, supply the missing files/excerpts and re-run **only that reviewer once** without consuming `fix_round`. If still `INCOMPLETE`, exit and report exact gaps.
+     4. **`INCOMPLETE` Evidence Recovery**: if either reviewer returns `INCOMPLETE` due to missing files/context rather than an external blocker, supply the missing files/excerpts and re-run **only that reviewer once** without consuming `fix_round`. If still `INCOMPLETE`, exit and report exact gaps.
      5. **Convergence & `deferred-P1`**: track every blocking issue with a stable ID in `task.md`'s **Issues Ledger**. Starting at `fix_round >= 2`, **P0 always blocks** and any regression or task-causal issue stays **P1**; newly discovered unrelated issues on untouched lines are recorded as **`deferred-P1`** (never dropped — surfaced explicitly in the final report for user decision). Stop early on stagnation (same blocking issue making no progress across consecutive rounds).
    - **Fixing valid P0/P1 while `fix_round < 3`**:
      - **Smart escalation**: on round 1, if a P1 is a localized, single-file defect with clear evidence, keep the existing warm **Medium** executor (counts toward the unified 3-round budget). Escalate to **High** for design-level/cross-file defects or any repeat failure: write full evidence into `task.md` (no artificial line cap), **split & start the High agent first and verify ready, then close the old Medium pane** (updating `created_panes`).
