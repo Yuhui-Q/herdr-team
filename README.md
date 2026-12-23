@@ -2,7 +2,7 @@
 
 Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + Codex CLI** running inside **[Herdr](https://herdr.dev)**.
 
-> **Gemini Commander** handles planning, 5-part alignment, risk-based tiering, and orchestration → **Backend** runs on **Codex `gpt-6.3-astra`** (Medium for routine tasks, High for high-risk initial runs and fix rounds) and **Frontend** runs on **Antigravity Gemini 4 Neon** (Medium/High mirrored), occupying two side-by-side top-right panes when running in parallel → mandatory **Phase 2.5 Combined Integration Gate** → **Dual Independent Cross-Review** (**Codex `gpt-6.3-astra` High** continuity/correctness + fresh **Gemini 4 Neon High** intent/adversarial) with **`PASS / FAIL / INCOMPLETE`** verdicts and up to **3 automatic fix rounds** → verdict-aware cleanup before user sign-off.
+> **Gemini Commander** plans, aligns, acquires an atomic checkout lock, runs the deterministic integration gate, and reconciles dual cross-review → **Backend** runs on **Codex `gpt-6.3-astra`** and **Frontend** runs on **Antigravity Gemini 4 Neon** (Medium for routine runs, High for risky tasks or design/repeat fixes) → stateless helper CLI **`scripts/herdr_team.py`** enforces isolated `GIT_INDEX_FILE` baseline/diff snapshots, dual-track scope audits, and tree-hash-bound verification → **Cross-Model Dual Review** (Astra primary for FE, fresh Neon primary for BE) with **`PASS / FAIL / INCOMPLETE`** verdicts and a unified **3-round** fix budget → verdict-aware cleanup before user sign-off.
 
 ## Architecture
 
@@ -14,22 +14,21 @@ Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + 
 │  Left: Main Pane (kept open)    │ Top-Right Left: BE   │ Top-Right Right: FE    │
 │  Commander (agy / Gemini)       │ be[-med]-<id>        │ fe[-med]-<id>          │
 │  Gemini 4 Neon (High)           │ Codex gpt-6.3-astra  │ agy Gemini 4 Neon      │
-│  • 5-part alignment & baseline  │ • Med (routine) or   │ • Med (routine) or     │
-│  • Track & resource routing     │   High (risky/fixes) │   High (risky/fixes)   │
-│  • Combined integration gate    │ • workspace-write +  │ • --mode auto          │
-│  • Cross-review reconciliation  │   auto_review + STS  │                        │
-│  • Never edits app code directly├──────────────────────┴────────────────────────┤
-│                                 │ Bottom-Right: Temporary Reviewer Pane         │
-│  Per-run /tmp state & diff:     │ astra-<id> · gpt-6.3-astra (High)             │
-│  • /tmp/herdr-task-<slug>-<id>  │ • read-only + never (continuity/correctness)  │
-│  • /tmp/herdr-diff-<slug>-<id>  │                                               │
+│  • Alignment & contracts        │ • Med (routine) or   │ • Med (routine) or     │
+│  • herdr_team.py (lock/diff/    │   High (risky/fixes) │   High (risky/fixes)   │
+│    scope/verify/cleanup)        │ • workspace-write +  │ • --mode auto          │
+│  • Never edits app code directly│   auto_review + STS  │                        │
+│                                 ├──────────────────────┴────────────────────────┤
+│  Per-run checkout storage:      │ Bottom-Right: Temporary Reviewer Pane         │
+│  $(git rev-parse --git-path     │ astra-<id> · gpt-6.3-astra (High)             │
+│    herdr)/<run_id>/             │ • read-only + never (FE primary / call-chain) │
 └────────────────┬────────────────┴───────────────────────────────────────────────┘
                  │ Background read-only subagent (fresh per round, no extra pane)
                  ▼
       ┌────────────────────────────────────────┐
       │  neon-review (Antigravity research)    │
       │  Gemini 4 Neon (High), strictly R/O    │
-      │  (user intent / cross-end / adversarial)│
+      │  (BE primary / intent / adversarial)   │
       └────────────────────────────────────────┘
 ```
 
@@ -39,37 +38,36 @@ Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + 
 
 | Role | Model / Effort | Profile / Command | Sandbox & Approval | Responsibility |
 |---|---|---|---|---|
-| **Commander** | Gemini 4 Neon (High) | Current `agy` session | Orchestration only; never edits app code or approves sandbox prompts for user | Alignment, risk tiering, contracts, Phase 2.5 integration gate, rulings, final report |
-| **Backend Medium** | `gpt-6.3-astra` (Medium) | `codex -p sol-exec-med -m gpt-6.3-astra` | `workspace-write` + `on-request` + `auto_review` + STS | Routine Phase 2 backend implementation & tests |
-| **Backend High** | `gpt-6.3-astra` (High) | `codex -p sol-exec -m gpt-6.3-astra` | `workspace-write` + `on-request` + `auto_review` + STS | High-risk Phase 2 or Phase 3 backend fixes (safe start-before-close upgrade) |
-| **Frontend Medium** | Gemini 4 Neon (Medium) | `agy --model gemini-4-neon-medium --mode auto` | `auto` mode (OS sandbox + safe auto-eval) | Routine Phase 2 frontend UI, styling, state & tests |
-| **Frontend High** | Gemini 4 Neon (High) | `agy --model gemini-4-neon-high --mode auto` | `auto` mode (OS sandbox + safe auto-eval) | High-risk Phase 2 or Phase 3 frontend fixes (safe start-before-close upgrade) |
-| **Reviewer A** | `gpt-6.3-astra` (High) | `codex -p astra-review` | `read-only` + `never` | Continuity-focused implementation, call-chain, data & regression review |
-| **Reviewer B** | Gemini 4 Neon (High) | `research` subagent (fresh each round) | Read-only, no shell, no network | Raw user goal verification, cross-end contract semantics & adversarial edge cases |
+| **Commander** | Gemini 4 Neon (High) | Current `agy` session | Never edits app code, installs deps, or approves prompts for user; runs locked `verify_cmds` via `herdr_team.py verify` | Alignment, risk tiering, contracts, deterministic integration gate, rulings, final report |
+| **Backend Executor** | `gpt-6.3-astra` (Med / High) | `codex -p sol-exec-med` / `-p sol-exec` | `workspace-write` + `on-request` + `auto_review` + STS | Backend implementation & unit tests |
+| **Frontend Executor** | Gemini 4 Neon (Med / High) | `agy --model gemini-4-neon-medium` / `-high --mode auto` | `auto` mode (OS sandbox) + post-run deterministic `scope` audit | Frontend UI, styling, state & tests |
+| **Reviewer A** | `gpt-6.3-astra` (High) | `codex -p astra-review` | `read-only` + `never` | **Primary for Frontend**; continuity, call-chain, data & regression review |
+| **Reviewer B** | Gemini 4 Neon (High) | `research` subagent (fresh each round) | Read-only, no shell, no network | **Primary for Backend**; raw user intent + User Decisions, cross-end semantics & adversarial cases |
 
-## Key Workflow Highlights (vNext)
+## Hard Engineering Guarantees (`scripts/herdr_team.py`)
 
-1. **Phase 1 — Risk-Based Tiering, Shared-Resource Routing & Honest Git Baseline**:
-   - Routes Backend (Codex `gpt-6.3-astra`), Frontend (Gemini 4 Neon), or both in parallel; selects **Medium** for routine work or **High directly** for high-risk tasks (migrations, concurrency, auth, payments, major refactors).
-   - Assigns single owners for shared non-source resources (lockfiles, codegen, test DBs, ports) and enforces one write workflow per checkout (use `herdr worktree` for parallel independent tasks).
-   - Captures `base_commit` plus `git status --short -uall` (expanding untracked directories) and maintains a lightweight YAML run-state header + raw user request in `/tmp/herdr-task-<slug>-<run_id>.md`.
-2. **Phase 2 — Parallel Implementation with Contract & Lifecycle Safety**:
-   - Freezes the API/type contract upfront and forbids unilateral contract drift.
-   - Safe Herdr lifecycle handling: never treats `timeout` as failure or blindly re-dispatches; falls back to `--source visible` on `agent_not_idle`; requires executors to report any silent STS/Guardian denials.
-3. **Phase 2.5 — Mandatory Combined-State Integration Gate**:
-   - After all writers stop, runs combined checks (build, typecheck, real API/integration/E2E tests) against the **final combined working tree** before review and after cross-track fixes.
-4. **Phase 3 — Complementary Dual Cross-Review & Tri-State Verdicts (`PASS / FAIL / INCOMPLETE`)**:
-   - Reviewers see both the **raw user request** and Commander's spec, plus cumulative full diff (`-uall`) and round deltas.
-   - Strict evidence bar for blocking P0/P1 findings (file/line, trigger, concrete failure, violated guarantee, evidence); early escalation on stagnation; supports cross-track fixes even on originally single-track runs.
-   - Safe High upgrades: extracts a 6-line engineering handoff summary and confirms the High agent is live **before** closing the old Medium pane.
-5. **Phase 4 — Verdict-Aware Cleanup & Lightweight ROI Telemetry**:
-   - Auto-closes only `created_panes` and deletes only `created_tmp_files` on clean `PASS`; preserves recovery evidence on `FAIL` / `INCOMPLETE` / abnormal stop.
-   - Reports verdict (`PASS`/`FAIL`/`INCOMPLETE`), models/tiers used, fix rounds, and unique findings per reviewer. Never auto-commits or auto-merges.
+Zero-dependency Python 3 stateless helper CLI bundled with the skill (`skills/herdr-team/scripts/herdr_team.py`):
+
+- **`init`**: Acquires an atomic per-checkout lock (`mkdir` inside `$(git rev-parse --git-path herdr)/lock`, fully compatible with linked `git worktree`s) and snapshots the initial working tree via an isolated `GIT_INDEX_FILE` + `git write-tree` (never touches `.git/index`, skips sensitive untracked files like `.env` and oversized binaries).
+- **`snap`**: Computes the current working-tree SHA without mutating the real Git index, used before final `PASS` to ensure delivered code matches the verified and reviewed state.
+- **`scope`**: Deterministically checks task-changed files (`baseline_tree -> current_tree`) against per-track `--allow` / `--deny` globs (immediate P0 on boundary or lockfile violations).
+- **`verify`**: Executes Commander's locked `verify_cmds` with timeout, raw log capture (`verify-r<n>.log`), true exit code preservation, and pre/post `tree_sha` drift detection (catches codegen/formatter side-effects automatically).
+- **`diff`**: Outputs a clean unified `diff.patch` (`baseline_tree -> current_tree`, excluding pre-existing user dirty edits while capturing all newly created files) plus a separate `context.md` companion (round delta, static caller/test hints for shell-less Reviewer B, skipped files, verify log paths).
+- **`cleanup` / `unlock`**: Releases the checkout lock and performs verdict-aware cleanup (removes run directory on `PASS`, preserves full evidence on `FAIL` / `INCOMPLETE`).
+
+## Workflow Highlights
+
+1. **Phase 1 — Planning, Routing & Baseline**: Risk-based tiering (plus an optional user-confirmed **Risk-Gated Lite Mode** gated by a hard functional-risk exclusion list, retaining all lock/scope/verify guarantees and auto-escalating to full dual-review on any P0/P1 or excluded-domain hit), disjoint path globs, 1-line shared-resource ownership (ports/DB/lockfiles/codegen), locked `verify_cmds`, 5-part alignment gate, and `task.md` containing the raw user request, **User Decisions** log, contract (`contract_version`), and **Issues Ledger**.
+2. **Phase 2 — Parallel Implementation & Scope Audit**: Strict contract discipline (completion reports must echo `contract_version`), safe Herdr lifecycle handling, and mandatory deterministic `scope` verification on both tracks.
+3. **Phase 2.5 — Commander-Owned Integration Gate**: Commander runs `herdr_team.py verify` directly; reviewers rely on raw logs, real exit codes, and `pre_tree == post_tree` proof rather than executor self-certification.
+4. **Phase 3 — Cross-Model Dual Review & Convergent Fix Loop**: Unified 3-round budget (including Phase 2.5 failures), 1-shot `INCOMPLETE` evidence-completion retry, smart warm-Medium retention for localized round-1 P1s, `deferred-P1` convergence guard from round 2 onward (P0 & regressions always block), and user escalation for unlogged spec-vs-intent disputes.
+5. **Phase 4 — Safe Cleanup & Final Report**: Final `snap` state-binding check, verdict-aware cleanup, and concise report awaiting user sign-off (never auto-commits or auto-merges).
 
 ## Installation
 
 ### Prerequisites
 - [Herdr](https://herdr.dev) (`HERDR_ENV=1`) with the `herdr` skill installed (`~/.gemini/config/skills/herdr/SKILL.md`)
+- Python 3.9+ (stdlib only)
 - Antigravity CLI (`agy`) with `gemini-4-neon-medium` and `gemini-4-neon-high`
 - Codex CLI (`codex`) with `gpt-6.3-astra`
 - *(Optional)* [`stop-that-shit`](https://github.com/lennney/stop-that-shit) Codex plugin for `ARMED` boundary enforcement (`$stop-that-shit change/review -- ...`)
@@ -83,8 +81,10 @@ npx skills add Yuhui-Q/herdr-team -g
 
 Or install manually into Antigravity's global skills directory:
 ```bash
-mkdir -p ~/.gemini/config/skills/herdr-team
+mkdir -p ~/.gemini/config/skills/herdr-team/scripts
 cp skills/herdr-team/SKILL.md ~/.gemini/config/skills/herdr-team/SKILL.md
+cp skills/herdr-team/scripts/herdr_team.py ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py
+chmod +x ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py
 ```
 
 ### 2. Install Codex Profiles
