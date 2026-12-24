@@ -37,7 +37,7 @@ Multi-agent software engineering workflow skill for **Antigravity CLI (`agy`) + 
 | **Backend Executor** | `gpt-6.3-astra` (Med / High) | `codex -p sol-exec-med` / `-p sol-exec` | `workspace-write` + `on-request` + `auto_review` + STS | Backend implementation & unit tests |
 | **Frontend Executor** | Gemini 4 Neon (Med / High) | `agy --model gemini-4-neon-medium` / `-high --mode auto` | `auto` mode (OS sandbox) + post-run deterministic `scope` audit | Frontend UI, styling, state & tests |
 | **Reviewer A** | `gpt-6.3-astra` (High) | `codex -p astra-review` | `read-only` + `never` (bottom-right left pane) | **Primary for Frontend**; continuity, call-chain, data & regression review |
-| **Reviewer B** | Gemini 4 Neon (High) | `agy --model gemini-4-neon-high --mode plan --sandbox` | Read-only plan mode + sandbox (bottom-right right pane) | **Primary for Backend**; raw user intent + User Decisions, cross-end semantics & adversarial cases |
+| **Reviewer B** | Gemini 4 Neon (High) | `agy --model gemini-4-neon-high --mode plan --sandbox --settings ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json` | Zero-prompt read-only plan mode + sandbox + hard `deny` rules (bottom-right right pane) | **Primary for Backend**; raw user intent + User Decisions, cross-end semantics & adversarial cases |
 
 ## Hard Engineering Guarantees (`scripts/herdr_team.py`)
 
@@ -76,9 +76,10 @@ npx skills add Yuhui-Q/herdr-team -g
 
 Or install manually into Antigravity's global skills directory:
 ```bash
-mkdir -p ~/.gemini/config/skills/herdr-team/scripts
+mkdir -p ~/.gemini/config/skills/herdr-team/scripts ~/.gemini/config/skills/herdr-team/profiles
 cp skills/herdr-team/SKILL.md ~/.gemini/config/skills/herdr-team/SKILL.md
 cp skills/herdr-team/scripts/herdr_team.py ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py
+cp skills/herdr-team/profiles/neon-review.settings.json ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json
 chmod +x ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py
 ```
 

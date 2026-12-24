@@ -1,0 +1,23 @@
+{
+  "toolPermission": "proceed-in-sandbox",
+  "permissions": {
+    "deny": [
+      "write_file(*)",
+      "edit_file(*)",
+      "command(rm)",
+      "command(mv)",
+      "command(git add)",
+      "command(git commit)",
+      "command(git reset)",
+      "command(git checkout)",
+      "command(git switch)",
+      "command(git stash)",
+      "command(git clean)",
+      "command(git push)",
+      "command(npm install)",
+      "command(pnpm install)",
+      "command(yarn add)",
+      "command(pip install)"
+    ]
+  }
+}
