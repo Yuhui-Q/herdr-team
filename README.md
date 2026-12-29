@@ -48,6 +48,7 @@ Zero-dependency Python 3 stateless helper CLI bundled with the skill (`skills/he
 - **`scope`**: Deterministically checks task-changed files (`baseline_tree -> current_tree`) against per-track `--allow` / `--deny` globs (immediate P0 on boundary or lockfile violations).
 - **`verify`**: Executes Commander's locked `verify_cmds` with timeout, raw log capture (`verify-r<n>.log`), true exit code preservation, and pre/post `tree_sha` drift detection (catches codegen/formatter side-effects automatically).
 - **`diff`**: Outputs a clean unified `diff.patch` (`baseline_tree -> current_tree`, excluding pre-existing user dirty edits while capturing all newly created files) plus a separate `context.md` companion (round delta, static caller/test hints, skipped files, verify log paths).
+- **`sync`**: Maintains a `/tmp/herdr-team/` mirror (`mirror_dir`) synced bidirectionally for `task.md` and one-way for `diff.patch` / `context.md` / `verify-r*.log`, so all `agy` roles (Commander, Frontend, Reviewer B, launched with `--add-dir <mirror_dir>`) never trigger `.git/` file-access approval popups while keeping reboot-safe persistence in `.git/herdr/`.
 - **`cleanup` / `unlock`**: Releases the checkout lock and performs verdict-aware cleanup (removes run directory on `PASS`, preserves full evidence on `FAIL` / `INCOMPLETE`).
 
 ## Workflow Highlights

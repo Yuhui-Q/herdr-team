@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -203,6 +204,42 @@ def snapshot_tree(
         tmp_idx.unlink(missing_ok=True)
 
 
+def mirror_dir_for(repo_root: Path, run_id: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", repo_root.name) or "repo"
+    digest = hashlib.sha256(str(repo_root).encode("utf-8")).hexdigest()[:8]
+    return Path("/tmp") / "herdr-team" / f"{slug}-{digest}-{run_id}"
+
+
+def sync_mirror(run_dir: Path, mirror_dir: Path) -> list[str]:
+    mirror_dir.parent.mkdir(parents=True, exist_ok=True)
+    mirror_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+
+    # Sync task.md bidirectionally (newer mtime wins) so agy Commander can edit
+    # mirror_dir/task.md without touching .git/, while keeping run_dir/task.md
+    # persisted across reboots and readable inside Codex's workspace.
+    run_task = run_dir / "task.md"
+    mirror_task = mirror_dir / "task.md"
+    if mirror_task.is_file() and (
+        not run_task.is_file() or mirror_task.stat().st_mtime_ns > run_task.stat().st_mtime_ns
+    ):
+        shutil.copy2(mirror_task, run_task)
+    elif run_task.is_file() and (
+        not mirror_task.is_file() or run_task.stat().st_mtime_ns > mirror_task.stat().st_mtime_ns
+    ):
+        shutil.copy2(run_task, mirror_task)
+    if mirror_task.is_file():
+        copied.append(str(mirror_task))
+
+    candidates = [run_dir / "diff.patch", run_dir / "context.md", *sorted(run_dir.glob("verify-r*.log"))]
+    for src in candidates:
+        if src.is_file():
+            dst = mirror_dir / src.name
+            shutil.copy2(src, dst)
+            copied.append(str(dst))
+    return copied
+
+
 def load_baseline_meta(herdr_dir: Path, run_id: str) -> tuple[Path, dict]:
     run_dir = herdr_dir / run_id
     meta_path = run_dir / "baseline.meta.json"
@@ -350,10 +387,14 @@ def cmd_init(args: argparse.Namespace) -> int:
 
         run_dir = herdr_dir / args.run_id
         run_dir.mkdir(parents=True, exist_ok=True)
+        mirror_dir = mirror_dir_for(repo_root, args.run_id)
+        mirror_dir.parent.mkdir(parents=True, exist_ok=True)
+        mirror_dir.mkdir(parents=True, exist_ok=True)
         meta = {
             "run_id": args.run_id,
             "repo_root": str(repo_root),
             "run_dir": str(run_dir),
+            "mirror_dir": str(mirror_dir),
             "created_at": now,
             "base_commit": base_commit,
             "baseline_tree": baseline_tree,
@@ -376,6 +417,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         "task_file": str(run_dir / "task.md"),
         "diff_file": str(run_dir / "diff.patch"),
         "context_file": str(run_dir / "context.md"),
+        "mirror_task_file": str(mirror_dir / "task.md"),
+        "mirror_diff_file": str(mirror_dir / "diff.patch"),
+        "mirror_context_file": str(mirror_dir / "context.md"),
         "lock_dir": str(lock_dir),
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
@@ -523,6 +567,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
         if drifted_files:
             lf.write("# drifted_files=" + json.dumps(drifted_files, ensure_ascii=False) + "\n")
 
+    mirror_dir = Path(meta.get("mirror_dir") or mirror_dir_for(repo_root, args.run_id))
+    sync_mirror(run_dir, mirror_dir)
+
     out = {
         "ok": all_passed and (not tree_drifted),
         "passed": all_passed,
@@ -531,6 +578,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         "post_tree": post_tree,
         "drifted_files": drifted_files,
         "log_file": str(log_path),
+        "mirror_log_file": str(mirror_dir / log_path.name),
         "commands": results,
         "skipped_files": post_skipped or pre_skipped,
     }
@@ -615,12 +663,20 @@ def cmd_diff(args: argparse.Namespace) -> int:
     context_path = run_dir / "context.md"
     context_path.write_text("\n".join(ctx_lines) + "\n", encoding="utf-8")
 
+    mirror_dir = Path(meta.get("mirror_dir") or mirror_dir_for(repo_root, args.run_id))
+    sync_mirror(run_dir, mirror_dir)
+    mirror_verify_logs = sorted(str(p) for p in mirror_dir.glob("verify-r*.log"))
+
     out = {
         "ok": True,
         "baseline_tree": baseline_tree,
         "current_tree": current_tree,
         "diff_file": str(diff_path),
         "context_file": str(context_path),
+        "mirror_dir": str(mirror_dir),
+        "mirror_diff_file": str(mirror_dir / "diff.patch"),
+        "mirror_context_file": str(mirror_dir / "context.md"),
+        "mirror_verify_logs": mirror_verify_logs,
         "changed_count": len(changed_items),
         "changed_files": changed_items,
         "round_delta_files": round_delta,
@@ -656,21 +712,52 @@ def release_lock(herdr_dir: Path, run_id: str | None, force: bool) -> dict:
     return {"lock_released": True, "previous_owner": owner}
 
 
+def cmd_sync(args: argparse.Namespace) -> int:
+    repo_root, herdr_dir = get_repo_paths()
+    run_dir, meta = load_baseline_meta(herdr_dir, args.run_id)
+    mirror_dir = Path(meta.get("mirror_dir") or mirror_dir_for(repo_root, args.run_id))
+    copied = sync_mirror(run_dir, mirror_dir)
+    out = {
+        "ok": True,
+        "run_dir": str(run_dir),
+        "mirror_dir": str(mirror_dir),
+        "run_task_file": str(run_dir / "task.md"),
+        "mirror_task_file": str(mirror_dir / "task.md"),
+        "files": copied,
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_cleanup(args: argparse.Namespace) -> int:
-    _, herdr_dir = get_repo_paths()
+    repo_root, herdr_dir = get_repo_paths()
     run_dir = herdr_dir / args.run_id
+    mirror_dir = mirror_dir_for(repo_root, args.run_id)
+    meta_path = run_dir / "baseline.meta.json"
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("mirror_dir"):
+                mirror_dir = Path(meta["mirror_dir"])
+        except json.JSONDecodeError:
+            pass
     lock_res = release_lock(herdr_dir, args.run_id, args.force_unlock)
 
     removed_run_dir = False
+    removed_mirror_dir = False
     if args.verdict == "PASS" and run_dir.exists():
         shutil.rmtree(run_dir)
         removed_run_dir = True
+    if args.verdict == "PASS" and mirror_dir.exists():
+        shutil.rmtree(mirror_dir, ignore_errors=True)
+        removed_mirror_dir = True
 
     out = {
         "ok": True,
         "run_id": args.run_id,
         "verdict": args.verdict,
         "removed_run_dir": removed_run_dir,
+        "removed_mirror_dir": removed_mirror_dir,
         "preserved_run_dir": str(run_dir) if (not removed_run_dir and run_dir.exists()) else None,
         **lock_res,
     }
@@ -722,6 +809,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--since-tree", default=None)
     p_diff.add_argument("--include-ignored", action="append", default=[])
     p_diff.set_defaults(func=cmd_diff)
+
+    p_sync = sub.add_parser("sync", help="Mirror task/diff/context/verify logs to /tmp for agy agents.")
+    p_sync.add_argument("--run-id", required=True)
+    p_sync.set_defaults(func=cmd_sync)
 
     p_clean = sub.add_parser("cleanup", help="Release lock and run verdict-aware cleanup.")
     p_clean.add_argument("--run-id", required=True)

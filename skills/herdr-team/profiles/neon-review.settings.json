@@ -1,6 +1,9 @@
 {
   "toolPermission": "proceed-in-sandbox",
   "permissions": {
+    "allow": [
+      "read_file(/tmp/herdr-team/*)"
+    ],
     "deny": [
       "write_file(*)",
       "edit_file(*)",

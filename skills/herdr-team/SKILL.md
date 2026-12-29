@@ -26,9 +26,9 @@ HELPER="python3 ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py"
 | :--- | :--- | :--- |
 | **Commander** | Gemini 4 Neon High (current `agy` session) | Planning, alignment, contracts, `herdr_team.py verify` integration gate, rulings, final report. **Never edits business/app code, installs deps, or approves prompts for user.** |
 | **Backend (`be-med-<id>` / `be-<id>`)** | Codex `gpt-6.3-astra`: `-p sol-exec-med` (Med) / `-p sol-exec` (High) | `workspace-write` + `on-request` + `auto_review` + STS (`$stop-that-shit change -- ...`). Backend code & tests. |
-| **Frontend (`fe-med-<id>` / `fe-<id>`)** | `agy`: `--model gemini-4-neon-medium` / `-high --mode auto` | OS sandbox (`auto`). UI/pages/state/frontend tests. Must **not** invoke `/herdr-team`, spawn panes, mutate git state, or run repo-wide formatters. |
+| **Frontend (`fe-med-<id>` / `fe-<id>`)** | `agy`: `--model gemini-4-neon-medium` / `-high --mode auto --add-dir <mirror_dir>` | OS sandbox (`auto`). UI/pages/state/frontend tests. Reads `mirror_task_file`; must **not** invoke `/herdr-team`, spawn panes, mutate git state, or run repo-wide formatters. |
 | **Reviewer A (`astra-<id>`)** | Codex `-p astra-review` (`gpt-6.3-astra` High) | `read-only` + `never` in bottom-right left pane. **Primary reviewer for Frontend**; continuity, correctness, call-chain & regression focus. |
-| **Reviewer B (`neon-<id>`)** | `agy`: `--model gemini-4-neon-high --mode plan --sandbox --settings ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json` | Zero-prompt read-only plan mode + sandbox + hard `deny` rules in bottom-right right pane (beside `astra-<id>`). **Primary reviewer for Backend**; user-intent, cross-end contract & adversarial focus. Must **not** edit files, install deps, access network, invoke `/herdr-team`, or spawn panes. |
+| **Reviewer B (`neon-<id>`)** | `agy`: `--model gemini-4-neon-high --mode plan --sandbox --add-dir <mirror_dir> --settings ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json` | Zero-prompt read-only plan mode + sandbox + hard `deny` rules in bottom-right right pane (beside `astra-<id>`). **Primary reviewer for Backend**; user-intent, cross-end contract & adversarial focus. Must **not** edit files, install deps, access network, invoke `/herdr-team`, or spawn panes. |
 
 ## Pre-Flight & Isolation
 
@@ -38,7 +38,7 @@ HELPER="python3 ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py"
    ```bash
    $HELPER init --run-id <run_id>
    ```
-   - All run artifacts live in `$(git rev-parse --git-path herdr)/<run_id>/` (`task.md`, `diff.patch`, `context.md`, `verify-r<n>.log`, `baseline.meta.json`) — safe across macOS reboots and compatible with linked `git worktree`s.
+   - Persistent run artifacts live in `<run_dir>` (`$(git rev-parse --git-path herdr)/<run_id>/`: `task.md`, `diff.patch`, `context.md`, `verify-r<n>.log`, `baseline.meta.json`) — safe across macOS reboots and compatible with linked `git worktree`s. `herdr_team.py` also maintains a `/tmp/herdr-team/` mirror (`mirror_dir`, returned by `init`; synced bidirectionally for `task.md` and one-way for logs/diff/context on `sync`, `verify`, `diff`, and cleaned on `PASS`). **All `agy` roles (Commander, `fe-*`, `neon-*`) MUST read/write ONLY `mirror_dir` paths (`mirror_task_file`, `mirror_diff_file`, `mirror_context_file`, `mirror_verify_logs`)** and never touch `.git/herdr/` with file tools so Antigravity CLI never triggers `.git/` approval popups. After writing or updating `mirror_task_file`, run `$HELPER sync --run-id <run_id>` so `<run_dir>/task.md` stays persisted for Codex (`be-*`, `astra-*`) and reboot recovery.
    - If `init` exits `2` (`checkout_locked`): verify whether the lock owner is still alive (`herdr agent get ...`). Release a stale lock with `$HELPER unlock --force`, or isolate a parallel task using `herdr worktree`.
 4. Check panes in the **current tab (`$HERDR_TAB_ID`) only**: if orphaned non-`working` workflow panes exist from an interrupted run, ask the user before closing them. Never touch pre-existing panes or other tabs.
 
@@ -62,7 +62,7 @@ HELPER="python3 ~/.gemini/config/skills/herdr-team/scripts/herdr_team.py"
      3. Core design & trade-offs;
      4. Acceptance criteria & locked `verify_cmds`;
      5. Open questions with recommended defaults.
-4. **Write `<run_dir>/task.md`** containing:
+4. **Write `<mirror_task_file>`** (then immediately run `$HELPER sync --run-id <run_id>` to persist `<run_dir>/task.md`) containing:
    - Operational index (`run_id`, `base_commit`, `baseline_tree`, `contract_version`, `fix_round: 0`, `created_panes` — always verify live pane/agent state via `herdr agent get` / `herdr pane list`);
    - **Raw Original User Request** (verbatim);
    - **User Decisions / Approved Overrides** (append whenever the user narrows scope or approves trade-offs);
@@ -83,18 +83,18 @@ Always pass `--no-focus` and record every newly created pane ID in `created_pane
    ```bash
    herdr agent start be-med-<run_id> --kind codex --pane <be-pane-id> -- -p sol-exec-med -m gpt-6.3-astra
    # or High: -p sol-exec -m gpt-6.3-astra
-   herdr agent prompt <be-agent> '$stop-that-shit change -- <scope, task.md path, contract_version, allowed globs, forbidden git/global-format cmds, report requirements>' --wait --timeout 300000
+   herdr agent prompt <be-agent> '$stop-that-shit change -- <scope, <run_dir>/task.md path, contract_version, allowed globs, forbidden git/global-format cmds, report requirements>' --wait --timeout 300000
    ```
    - Keep literal `$stop-that-shit change --` on the **first non-empty line** (single-quoted so the shell never expands `$stop`). Add `deps=allow` / `hash=allow` only when explicitly required by the approved spec.
 2. **Frontend (`fe-med-<run_id>` or `fe-<run_id>`)**:
    ```bash
-   herdr agent start fe-med-<run_id> --kind agy --pane <fe-pane-id> -- --model gemini-4-neon-medium --mode auto
-   # or High: --model gemini-4-neon-high --mode auto
-   herdr agent prompt <fe-agent> "<scope, task.md path, contract_version, allowed globs, do NOT invoke /herdr-team, spawn panes, alter git state, or run repo-wide formatters, report requirements>" --wait --timeout 300000
+   herdr agent start fe-med-<run_id> --kind agy --pane <fe-pane-id> -- --model gemini-4-neon-medium --mode auto --add-dir <mirror_dir>
+   # or High: --model gemini-4-neon-high --mode auto --add-dir <mirror_dir>
+   herdr agent prompt <fe-agent> "<scope, <mirror_task_file> path, contract_version, allowed globs, do NOT invoke /herdr-team, spawn panes, alter git state, or run repo-wide formatters, report requirements>" --wait --timeout 300000
    ```
 3. **Parallel full-stack**: launch both `herdr agent prompt ... --wait` calls in parallel.
 4. **Required completion report fields**: every executor must echo (a) modified/created files, (b) applied `contract_version`, (c) local checks executed & results, (d) any STS/Guardian/sandbox denials, (e) handoff notes/dead ends.
-5. **Contract discipline**: never allow unilateral contract changes. If a gap arises, Commander arbitrates (consulting the user if public API/semantics change), increments `contract_version` in `task.md`, sends the exact version diff to affected track(s), and blocks Phase 2.5 until all active tracks echo the latest `contract_version`.
+5. **Contract discipline**: never allow unilateral contract changes. If a gap arises, Commander arbitrates (consulting the user if public API/semantics change), increments `contract_version` in `<mirror_task_file>` + runs `$HELPER sync --run-id <run_id>`, sends the exact version diff to affected track(s), and blocks Phase 2.5 until all active tracks echo the latest `contract_version`.
 6. **Herdr lifecycle safety**:
    - Never treat `timeout`/`agent_prompt_stalled` as failure or blindly re-dispatch the same prompt.
    - Never treat `idle` alone as proof of completion (`agy` may keep background tasks running).
@@ -111,7 +111,7 @@ Always pass `--no-focus` and record every newly created pane ID in `created_pane
 Before Phase 3 review (and after any fix round touching cross-track code, contracts, migrations, or build config):
 
 1. Confirm all executors and background tasks have stopped writing.
-2. Commander executes the locked `verify_cmds` directly via `herdr_team.py verify` (do **not** delegate verification to a write-enabled executor; read only the JSON summary and failure tails to keep context lean):
+2. Commander executes the locked `verify_cmds` directly via `herdr_team.py verify` (do **not** delegate verification to a write-enabled executor; read only the JSON summary and failure tails from `mirror_log_file` to keep context lean and avoid `.git/` popups):
    ```bash
    $HELPER verify --run-id <run_id> --round <fix_round> --timeout 300 --cmd "<cmd1>" [--cmd "<cmd2>" ...]
    ```
@@ -129,8 +129,8 @@ Before Phase 3 review (and after any fix round touching cross-track code, contra
    ```
    - Produces pure `<run_dir>/diff.patch` (`baseline_tree -> current_tree`, automatically including untracked files and excluding pre-existing user dirty edits) plus `<run_dir>/context.md` (round delta, static caller/test hints, skipped files, verify log paths).
 2. **Run both independent reviewers in parallel** (both in bottom-right panes, side-by-side; launch both `herdr agent prompt ... --wait --timeout 300000` calls in parallel and read results via `herdr agent read <name> --source recent-unwrapped --lines 120`, falling back to `--source visible` on `agent_not_idle`):
-   - **Reviewer A (`astra-<run_id>`, FE Primary — bottom-right left)**: on round 0, start `herdr agent start astra-<run_id> --kind codex --pane <astra-pane-id> -- -p astra-review`; prompt with literal `'$stop-that-shit review -- ...'` on line 1, passing `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`. Inspect direct callers, contracts, types, and tests.
-   - **Reviewer B (`neon-<run_id>`, BE Primary — bottom-right right)**: on round 0, split `<astra-pane-id>` horizontally (`--direction right --no-focus`), record `<neon-pane-id>` in `created_panes`, and start `herdr agent start neon-<run_id> --kind agy --pane <neon-pane-id> -- --model gemini-4-neon-high --mode plan --sandbox --settings ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json`; prompt with `task.md`, `diff.patch`, `context.md`, and latest `verify-r<n>.log`, explicitly forbidding any file edits, git mutations, dep installs, network calls, `/herdr-team` calls, or pane spawning.
+   - **Reviewer A (`astra-<run_id>`, FE Primary — bottom-right left)**: on round 0, start `herdr agent start astra-<run_id> --kind codex --pane <astra-pane-id> -- -p astra-review`; prompt with literal `'$stop-that-shit review -- ...'` on line 1, passing `<run_dir>/task.md`, `diff_file`, `context_file`, and latest `verify_logs`. Inspect direct callers, contracts, types, and tests.
+   - **Reviewer B (`neon-<run_id>`, BE Primary — bottom-right right)**: on round 0, split `<astra-pane-id>` horizontally (`--direction right --no-focus`), record `<neon-pane-id>` in `created_panes`, and start `herdr agent start neon-<run_id> --kind agy --pane <neon-pane-id> -- --model gemini-4-neon-high --mode plan --sandbox --add-dir <mirror_dir> --settings ~/.gemini/config/skills/herdr-team/profiles/neon-review.settings.json`; prompt with `mirror_task_file`, `mirror_diff_file`, `mirror_context_file`, and latest `mirror_verify_logs`, explicitly forbidding any file edits, git mutations, dep installs, network calls, `/herdr-team` calls, or pane spawning.
    - Both reviewers judge against **Raw Original User Request + User Decisions**, and must **never** demand auto-fixes for unattributable pre-existing dirty user code.
 3. **Evidence bar**: every **P0 / P1** blocking item must provide (1) file & line/symbol, (2) reachable trigger, (3) concrete erroneous behavior, (4) violated guarantee/decision/contract, and (5) verifiable evidence. Pure style/speculative wishes belong in **P2**.
 4. **Reconcile & Fix Loop**:
@@ -141,7 +141,7 @@ Before Phase 3 review (and after any fix round touching cross-track code, contra
      4. **`INCOMPLETE` Evidence Recovery**: if either reviewer returns `INCOMPLETE` due to missing files/context rather than an external blocker, supply the missing files/excerpts and re-run **only that reviewer once** without consuming `fix_round`. If still `INCOMPLETE`, exit and report exact gaps.
      5. **Convergence & `deferred-P1`**: track every blocking issue with a stable ID in `task.md`'s **Issues Ledger**. Starting at `fix_round >= 2`, **P0 always blocks** and any regression or task-causal issue stays **P1**; newly discovered unrelated issues on untouched lines are recorded as **`deferred-P1`** (never dropped — surfaced explicitly in the final report for user decision). Stop early on stagnation (same blocking issue making no progress across consecutive rounds).
    - **Fixing valid P0/P1 while `fix_round < 3`**:
-     - **Smart escalation**: on round 1, if a P1 is a localized, single-file defect with clear evidence, keep the existing warm **Medium** executor (counts toward the unified 3-round budget). Escalate to **High** for design-level/cross-file defects or any repeat failure: write full evidence into `task.md` (no artificial line cap), **split & start the High agent first and verify ready, then close the old Medium pane** (updating `created_panes`).
+     - **Smart escalation**: on round 1, if a P1 is a localized, single-file defect with clear evidence, keep the existing warm **Medium** executor (counts toward the unified 3-round budget). Escalate to **High** for design-level/cross-file defects or any repeat failure: write full evidence into `<mirror_task_file>` and run `$HELPER sync --run-id <run_id>` (no artificial line cap), **split & start the High agent first (with `--add-dir <mirror_dir>` for `fe-*`) and verify ready, then close the old Medium pane** (updating `created_panes`).
      - If a fix requires a track that has no pane yet, confirm scope impact, split top-right horizontally (`--direction right --no-focus`), and start that track's High executor directly.
      - Increment `fix_round`, re-run `scope`, re-run Phase 2.5 `verify`, refresh `diff --since-tree <prev_tree>`, and re-review.
 5. **Pre-delivery State Check**: before declaring **`PASS`**, run `$HELPER snap --run-id <run_id>` and verify `tree_sha` equals the `post_tree` of the latest green `verify` and the `current_tree` reviewed in the passing round. Any mismatch invalidates `PASS` until re-verified.
